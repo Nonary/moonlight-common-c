@@ -1056,6 +1056,16 @@ uint64_t LiGetMicroseconds(void);
 // True when this connection negotiated the optional host capture timestamps.
 bool LiIsCaptureTimingEnabled(void);
 
+typedef struct _LI_CAPTURE_CLOCK_ESTIMATE {
+    int64_t offsetUs;
+    uint64_t uncertaintyUs;
+    uint64_t generation;
+} LI_CAPTURE_CLOCK_ESTIMATE;
+
+// Query a full uncertainty bound from one fresh probe. The bound assumes both
+// timestamps belong to this clock epoch and relative drift stays within 500 ppm.
+// Use hostCaptureUs == 0 to query readiness at the current client time.
+bool LiGetCaptureClockEstimate(uint64_t hostCaptureUs, LI_CAPTURE_CLOCK_ESTIMATE* estimate);
 bool LiGetCaptureClockOffset(int64_t* offsetUs, uint64_t* uncertaintyUs);
 void LiResetCaptureClock(void);
 
