@@ -56,6 +56,7 @@ static void testGeneratedSdp(int channels, int bitrate, int capabilities, bool a
     CHECK(length > 0 && (size_t)length == strlen(sdp));
     CHECK(HighQualitySurroundEnabled == expectedHq);
     CHECK(AudioPacketDuration == duration);
+    CHECK((strstr(sdp, "x-ml-video.captureTiming:1 ") != NULL) == CaptureTimingEnabled);
     CHECK(strstr(sdp, expectedHq ? "x-nv-audio.surround.AudioQuality:1 " : "x-nv-audio.surround.AudioQuality:0 ") != NULL);
     if (channels == 12) {
         CHECK(strstr(sdp, "x-nv-audio.surround.numChannels:12 ") != NULL);
@@ -188,6 +189,12 @@ int runAudioProtocolTests(void) {
     CHECK(parse(custom, strlen(custom), 12, &n, &h, &supported) == 0);
     CHECK(n.channelCount == 12 && n.streams == 8 && !supported);
 #ifndef LI_AUDIO_PARSER_ONLY
+    CaptureTimingEnabled = true;
+    for (unsigned i = 0; i < sizeof(profileChannels) / sizeof(profileChannels[0]); i++) {
+        int channels = profileChannels[i];
+        testGeneratedSdp(channels, 150000, 0, true, channels == 6 || channels == 8, 5);
+    }
+    CaptureTimingEnabled = false;
     testGeneratedSdp(12, 150000, 0, true, false, 5);
     testGeneratedSdp(12, 1000, CAPABILITY_SLOW_OPUS_DECODER | CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION, true, false, 5);
     testGeneratedSdp(12, 150000, 0, false, false, 5);

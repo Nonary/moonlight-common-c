@@ -2,9 +2,9 @@
 
 ## Current upstream submission
 
-This port is based on Nonary master `064a4af91a9ea7024894601978a62e5a2dbe13b9`.
-It retains that revision's atomic audio receive state, crypto context API,
-video merge behavior and callback/controller extensions. It does not replace
+This port includes Nonary master `f0de13cb6e6b7ac5b81c91ad4f9107398e86a024`.
+Its atomic audio receive state, crypto context API, video merge behavior,
+capture timing negotiation and callback/controller extensions are retained. It does not replace
 the current upstream tree with the older private reference below.
 
 On the Windows laboratory build, all ten current CTest targets pass, including
