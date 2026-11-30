@@ -47,6 +47,7 @@ extern SS_PING VideoPingPayload;
 extern uint32_t ControlConnectData;
 
 extern uint32_t SunshineFeatureFlags;
+extern bool FreshAudioAfterPing;
 extern bool CaptureTimingEnabled;
 
 // Encryption flags shared by Sunshine and Moonlight in RTSP
