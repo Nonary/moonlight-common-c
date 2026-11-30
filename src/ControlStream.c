@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include "CaptureClock.h"
 #include "ControllerHaptics.h"
 #include "ControllerSpeakerPcm.h"
 
@@ -344,6 +345,59 @@ static bool supportsIdrFrameRequest;
 #define LOSS_REPORT_INTERVAL_MS 50
 #define PERIODIC_PING_INTERVAL_MS 100
 
+#define CAPTURE_CLOCK_REQUEST 0x5510
+#define CAPTURE_CLOCK_REPLY 0x5511
+static PLT_MUTEX captureClockMutex;
+static CAPTURE_CLOCK_TRACKER captureClock;
+
+void LiResetCaptureClock(void) {
+    if (!CaptureTimingEnabled) {
+        return;
+    }
+    PltLockMutex(&captureClockMutex);
+    captureClockReset(&captureClock);
+    PltUnlockMutex(&captureClockMutex);
+}
+
+bool LiIsCaptureTimingEnabled(void) {
+    return CaptureTimingEnabled;
+}
+
+bool LiGetCaptureClockEstimate(uint64_t hostCaptureUs, LI_CAPTURE_CLOCK_ESTIMATE* estimate) {
+    if (!CaptureTimingEnabled) {
+        return false;
+    }
+    PltLockMutex(&captureClockMutex);
+    const bool valid = captureClockSelect(&captureClock, LiGetMicroseconds(), hostCaptureUs, estimate);
+    PltUnlockMutex(&captureClockMutex);
+    return valid;
+}
+
+bool LiGetCaptureClockOffset(int64_t* offsetUs, uint64_t* uncertaintyUs) {
+    LI_CAPTURE_CLOCK_ESTIMATE estimate;
+    if (!LiGetCaptureClockEstimate(0, &estimate)) {
+        return false;
+    }
+    *offsetUs = estimate.offsetUs;
+    *uncertaintyUs = estimate.uncertaintyUs;
+    return true;
+}
+
+static void acceptCaptureClockReply(char* payload, size_t length, uint64_t receivedUs) {
+    BYTE_BUFFER buffer;
+    uint64_t clientSentUs, hostReceivedUs, hostSentUs;
+    if (length != 24) {
+        return;
+    }
+    BbInitializeWrappedBuffer(&buffer, payload, 0, (int)length, BYTE_ORDER_LITTLE);
+    BbGet64(&buffer, &clientSentUs);
+    BbGet64(&buffer, &hostReceivedUs);
+    BbGet64(&buffer, &hostSentUs);
+    PltLockMutex(&captureClockMutex);
+    captureClockAccept(&captureClock, clientSentUs, hostReceivedUs, hostSentUs, receivedUs);
+    PltUnlockMutex(&captureClockMutex);
+}
+
 // Initializes the control stream
 int initializeControlStream(void) {
     stopping = false;
@@ -357,6 +411,9 @@ int initializeControlStream(void) {
     LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 256);
     PltCreateMutex(&enetMutex);
     PltCreateMutex(&hdrMutex);
+    PltCreateMutex(&captureClockMutex);
+    memset(&captureClock, 0, sizeof(captureClock));
+    captureClockReset(&captureClock);
 
     encryptedControlStream = APP_VERSION_AT_LEAST(7, 1, 431);
 
@@ -435,6 +492,8 @@ void destroyControlStream(void) {
     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&frameFecStatusQueue));
     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
 
+    CaptureTimingEnabled = false;
+    PltDeleteMutex(&captureClockMutex);
     PltDeleteMutex(&hdrMutex);
     PltDeleteMutex(&enetMutex);
 }
@@ -1510,6 +1569,7 @@ static void controlReceiveThreadFunc(void* context) {
         }
 
         if (event.type == ENET_EVENT_TYPE_RECEIVE) {
+            const uint64_t captureClockReceivedUs = CaptureTimingEnabled ? LiGetMicroseconds() : 0;
             PNVCTL_ENET_PACKET_HEADER_V1 ctlHdr;
             int packetLength;
 
@@ -1592,6 +1652,12 @@ static void controlReceiveThreadFunc(void* context) {
             enet_packet_destroy(event.packet);
 
             // All below codepaths must free ctlHdr!!!
+
+            if (CaptureTimingEnabled && encryptedControlStream && ctlHdr->type == CAPTURE_CLOCK_REPLY) {
+                acceptCaptureClockReply((char*)(ctlHdr + 1), packetLength - sizeof(*ctlHdr), captureClockReceivedUs);
+                free(ctlHdr);
+                continue;
+            }
 
             // Process HDR data immediately to update global HDR enabled state and HDR metadata.
             // The actual client callback will be invoked in the async callback thread.
@@ -1741,6 +1807,23 @@ static void controlReceiveThreadFunc(void* context) {
     }
 }
 
+static void sendCaptureClockProbe(void) {
+    const uint64_t now = LiGetMicroseconds();
+    PltLockMutex(&captureClockMutex);
+    const bool send = captureClockBeginProbe(&captureClock, now);
+    PltUnlockMutex(&captureClockMutex);
+    if (!send) {
+        return;
+    }
+
+    char payload[8];
+    BYTE_BUFFER buffer;
+    BbInitializeWrappedBuffer(&buffer, payload, 0, sizeof(payload), BYTE_ORDER_LITTLE);
+    BbPut64(&buffer, now);
+    sendMessageEnet(CAPTURE_CLOCK_REQUEST, sizeof(payload), payload, CTRL_CHANNEL_GENERIC,
+                    ENET_PACKET_FLAG_UNSEQUENCED, false);
+}
+
 static void lossStatsThreadFunc(void* context) {
     BYTE_BUFFER byteBuffer;
 
@@ -1752,6 +1835,9 @@ static void lossStatsThreadFunc(void* context) {
         BbPut32(&byteBuffer, 0); // Timestamp?
 
         while (!PltIsThreadInterrupted(&lossStatsThread)) {
+            if (CaptureTimingEnabled) {
+                sendCaptureClockProbe();
+            }
             // For Sunshine servers, send the more detailed per-frame FEC messages
             if (IS_SUNSHINE()) {
                 PQUEUED_FRAME_FEC_STATUS queuedFrameStatus;

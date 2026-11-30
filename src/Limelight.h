@@ -222,6 +222,9 @@ typedef struct _DECODE_UNIT {
     // in the frame header, or 0 if it did not. A frame that lost any of them
     // cannot be decoded; a loss after them only blurs part of the picture.
     uint16_t pyrowaveCriticalPackets;
+
+    // Host-monotonic capture start in microseconds, or zero when unavailable.
+    uint64_t captureStartHostUs;
 } DECODE_UNIT, *PDECODE_UNIT;
 
 // Specifies that the audio stream should be encoded in stereo (default)
@@ -1062,6 +1065,24 @@ int LiSendHighResHScrollEvent(short scrollAmount);
 // It should only ever be compared with the return value from a previous call to itself.
 uint64_t LiGetMicroseconds(void);
 
+// Convert the host's capture clock into LiGetMicroseconds() coordinates.
+// Under a valid mapping, client time = host time + offsetUs.
+// True when this connection negotiated the optional host capture timestamps.
+bool LiIsCaptureTimingEnabled(void);
+
+typedef struct _LI_CAPTURE_CLOCK_ESTIMATE {
+    int64_t offsetUs;
+    uint64_t uncertaintyUs;
+    uint64_t generation;
+} LI_CAPTURE_CLOCK_ESTIMATE;
+
+// Query a full uncertainty bound from one fresh probe. The bound assumes both
+// timestamps belong to this clock epoch and relative drift stays within 500 ppm.
+// Use hostCaptureUs == 0 to query readiness at the current client time.
+bool LiGetCaptureClockEstimate(uint64_t hostCaptureUs, LI_CAPTURE_CLOCK_ESTIMATE* estimate);
+bool LiGetCaptureClockOffset(int64_t* offsetUs, uint64_t* uncertaintyUs);
+void LiResetCaptureClock(void);
+
 // This function returns a time in milliseconds with an implementation-defined epoch.
 // It should only ever be compared with the return value from a previous call to itself.
 uint64_t LiGetMillis(void);
@@ -1074,6 +1095,11 @@ uint64_t LiGetMillis(void);
 // usual. Set it before LiStartConnection(); NULL disables it.
 typedef uint64_t (*LiVideoReassemblyDeadlineCallback)(uint32_t rtpTimestamp);
 void LiSetVideoReassemblyDeadlineCallback(LiVideoReassemblyDeadlineCallback callback);
+
+// Called on the receive thread at the first accepted packet of a new frame.
+// Install before starting the connection. The callback must not wait for rendering.
+typedef void (*LiVideoFrameStartCallback)(uint32_t frameNumber, uint32_t rtpTimestamp);
+void LiSetVideoFrameStartCallback(LiVideoFrameStartCallback callback);
 
 // This is a simplistic STUN function that can assist clients in getting the WAN address
 // for machines they find using mDNS over IPv4. This can be used to pre-populate the external
