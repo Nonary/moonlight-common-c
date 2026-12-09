@@ -363,7 +363,10 @@ int initializeControlStream(void) {
     // away), so a burst of UI clicks needs more headroom than rumble/LED callbacks.
     // 16 * (7 raw states/stops + 8 conventional states) + HDR = 241 state keys.
     // Ordinary haptic events have a separate 32-entry limit.
-    LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 256);
+    // DualSense adds one state key per controller and nonzero output mask.
+    // Budget those keys so they cannot exhaust the existing callback capacity.
+    int dualSenseStateSlots = DualSenseOutputCallback ? 16 * ML_DS_OUT_ALL_MASK : 0;
+    LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 256 + dualSenseStateSlots);
     PltCreateMutex(&enetMutex);
     PltCreateMutex(&hdrMutex);
 

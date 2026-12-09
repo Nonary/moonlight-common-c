@@ -19,6 +19,12 @@ static void dummyDualSenseCallback(uint16_t controllerNumber, uint16_t validMask
     callbackInvocations++;
 }
 
+static bool hdrModeEnabled;
+
+static void recordHdrMode(bool enabled) {
+    hdrModeEnabled = enabled;
+}
+
 static int fail(const char* msg) {
     fprintf(stderr, "FAIL: %s\n", msg);
     return 1;
@@ -155,6 +161,38 @@ int main(void) {
 
     LbqSignalQueueShutdown(&asyncCallbackQueue);
     LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue);
-    printf("PASS: DualSense extended controls build, parse, opt-in gate, truncation, and coalescing\n");
+
+    // Leave the consumer stalled until every DualSense state key and an HDR
+    // notification have been offered to the production callback queue.
+    AppVersionQuad[0] = 7;
+    AppVersionQuad[1] = 1;
+    AppVersionQuad[2] = 431;
+    AppVersionQuad[3] = -1;
+    if (initializeControlStream() != 0) return fail("control stream init failed");
+
+    pkt.header.type = packetTypes[IDX_DUALSENSE_OUTPUT];
+    for (in.controllerNumber = 0; in.controllerNumber < 16; in.controllerNumber++) {
+        for (in.validMask = 1; in.validMask <= ML_DS_OUT_ALL_MASK; in.validMask++) {
+            if (!MlDualSenseOutputBuild(pkt.bytes + sizeof(pkt.header), sizeof(payload), &in)) {
+                return fail("could not build DualSense backlog");
+            }
+            queueAsyncCallback(&pkt.header, (int)(sizeof(pkt.header) + sizeof(payload)));
+        }
+    }
+
+    pkt.header.type = packetTypes[IDX_HDR_INFO];
+    ListenerCallbacks.setHdrMode = recordHdrMode;
+    atomic_store_explicit(&hdrEnabled, true, memory_order_release);
+    queueAsyncCallback(&pkt.header, (int)sizeof(pkt.header));
+
+    LbqSignalQueueDrain(&asyncCallbackQueue);
+    asyncCallbackThreadFunc(NULL);
+    stopping = true;
+    destroyControlStream();
+
+    if (!hdrModeEnabled) return fail("HDR notification lost behind DualSense output");
+    if (callbackInvocations != 16 * ML_DS_OUT_ALL_MASK) return fail("DualSense output lost from backlog");
+
+    printf("PASS: DualSense extended controls, coalescing, and HDR callback admission\n");
     return 0;
 }
