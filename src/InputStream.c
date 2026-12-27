@@ -17,9 +17,6 @@ static PLT_THREAD inputSendThread;
 static float absCurrentPosX;
 static float absCurrentPosY;
 
-// Limited by number of bits in activeGamepadMask
-#define MAX_GAMEPADS 16
-
 // Accelerometer and gyro
 #define MAX_MOTION_EVENTS 2
 
@@ -1136,6 +1133,7 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
     else {
         // Sunshine supports up to 16 (max number of bits in activeGamepadMask)
         controllerNumber %= MAX_GAMEPADS;
+        rlSpeakerSetActivePads(activeGamepadMask);
     }
 
     // The batched input mutex protects against the enqueued packet being processed
@@ -1593,12 +1591,22 @@ int LiSendControllerSpeakerArrivalEvent(uint8_t controllerNumber, uint16_t activ
         speakerOwner = 0;
         if (type == LI_CTYPE_PS) capabilities &= ~LI_CCAP_PS_SPEAKER_PCM;
     }
+    if (RlSpeakerOffered) {
+        // This host learns about the speaker from our reports on the control stream,
+        // which start after the arrival is queued.
+        if (type == LI_CTYPE_PS) capabilities &= ~LI_CCAP_PS_SPEAKER_PCM;
+        int err = sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type,
+                                             supportedButtonFlags, capabilities, 0);
+        rlSpeakerSetOwner(controllerNumber, speakerOwner);
+        return err;
+    }
     return sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type,
                                       supportedButtonFlags, capabilities, speakerOwner);
 }
 
 int LiSendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeGamepadMask,
     uint8_t type, uint32_t supportedButtonFlags, uint16_t capabilities) {
+    rlSpeakerSetOwner(controllerNumber % MAX_GAMEPADS, 0);
     return sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type,
                                       supportedButtonFlags, capabilities, 0);
 }

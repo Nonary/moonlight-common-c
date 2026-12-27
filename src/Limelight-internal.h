@@ -50,6 +50,7 @@ extern uint32_t ControlConnectData;
 
 extern uint32_t SunshineFeatureFlags;
 extern bool CaptureTimingEnabled;
+extern bool RlSpeakerOffered; // The host sends controller speakers with ControllerSpeakerRl.h
 
 // Encryption flags shared by Sunshine and Moonlight in RTSP
 #define SS_ENC_CONTROL_V2 0x01
@@ -59,6 +60,9 @@ extern bool CaptureTimingEnabled;
 extern uint32_t EncryptionFeaturesSupported;
 extern uint32_t EncryptionFeaturesRequested;
 extern uint32_t EncryptionFeaturesEnabled;
+
+// Limited by number of bits in activeGamepadMask
+#define MAX_GAMEPADS 16
 
 // ENet channel ID values
 #define CTRL_CHANNEL_GENERIC      0x00
@@ -132,6 +136,11 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus);
 int sendInputPacketOnControlStream(unsigned char* data, unsigned int length, uint8_t channelId, uint32_t flags, bool moreData);
 void flushInputOnControlStream(void);
 bool isControlDataInTransit(void);
+
+// Controller speakers of Rubylight-protocol hosts (ControllerSpeakerRl.h)
+uint64_t rlSpeakerOwner(uint8_t controllerNumber);
+void rlSpeakerSetOwner(uint8_t controllerNumber, uint64_t owner);
+void rlSpeakerSetActivePads(uint16_t activeGamepadMask);
 
 int performRtspHandshake(PSERVER_INFORMATION serverInfo);
 

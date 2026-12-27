@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include "ControllerSpeakerRl.h"
 #include "CaptureClock.h"
 #include "Rtsp.h"
 
@@ -1264,6 +1265,11 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         // Look for the Sunshine feature flags in the SDP attributes
         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.featureFlags", &SunshineFeatureFlags)) {
             SunshineFeatureFlags = 0;
+        }
+
+        RlSpeakerOffered = IS_SUNSHINE() && MlRlSpeakerOffered(response.payload);
+        if (RlSpeakerOffered) {
+            Limelog("Host sends controller speakers with Rubylight messages\n");
         }
 
         CaptureTimingEnabled = captureTimingSupportedBySdp(response.payload);
