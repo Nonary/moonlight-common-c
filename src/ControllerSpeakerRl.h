@@ -14,12 +14,13 @@
 //   that the host creates, and does not advance during silence.
 // - 0x5534, client to host: microphone PCM. Not implemented here.
 // - 0x5535, both ways: the state of a pad's sound. The host sends the speaker
-//   only for a few seconds after a report, so the client repeats it.
+//   only for 4 seconds after a report, so the client repeats it. Reports are
+//   reliable, so one every 3 seconds is enough.
 #define ML_RL_SPEAKER_PACKET_TYPE 0x5533
 #define ML_RL_AUDIO_STATUS_PACKET_TYPE 0x5535
 #define ML_RL_AUDIO_STATUS_SIZE 8
 #define ML_RL_AUDIO_STATUS_PLAYS 0x01
-#define ML_RL_AUDIO_STATUS_INTERVAL_MS 1000
+#define ML_RL_AUDIO_STATUS_INTERVAL_MS 3000
 
 // Payload: version=1, operation=1 (client state), controller, flags, reserved=0.
 static inline void MlRlAudioStatusBuild(uint8_t p[ML_RL_AUDIO_STATUS_SIZE], uint8_t controller, uint8_t flags) {

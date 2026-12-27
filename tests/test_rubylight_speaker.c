@@ -119,28 +119,28 @@ static int testReports(void) {
     rlSpeakerReset();
 
     CHECK(rlSpeakerDueReports(1000, reports) == 0);
-    // A pad is reported at once, then each second.
+    // A pad is reported at once, then every 3 seconds.
     rlSpeakerSetOwner(2, 77);
     CHECK(rlSpeakerDueReports(1100, reports) == 1 && memcmp(reports[0], pad2, sizeof(pad2)) == 0);
     CHECK(rlSpeakerDueReports(1200, reports) == 0);
-    CHECK(rlSpeakerDueReports(2099, reports) == 0);
-    CHECK(rlSpeakerDueReports(2100, reports) == 1);
-    // Another pad does not wait for the second to end.
+    CHECK(rlSpeakerDueReports(4099, reports) == 0);
+    CHECK(rlSpeakerDueReports(4100, reports) == 1);
+    // Another pad does not wait for the next report.
     rlSpeakerSetOwner(5, 78);
-    CHECK(rlSpeakerDueReports(2200, reports) == 2);
+    CHECK(rlSpeakerDueReports(4200, reports) == 2);
     CHECK(memcmp(reports[0], pad2, sizeof(pad2)) == 0 && memcmp(reports[1], pad5, sizeof(pad5)) == 0);
     // Neither does a new renderer on a known pad: the host may have created the pad anew.
     rlSpeakerSetOwner(5, 79);
-    CHECK(rlSpeakerDueReports(2300, reports) == 2);
+    CHECK(rlSpeakerDueReports(4300, reports) == 2);
     // Unplugged pads are not reported.
     rlSpeakerSetActivePads(1 << 5);
-    CHECK(rlSpeakerDueReports(3300, reports) == 1 && memcmp(reports[0], pad5, sizeof(pad5)) == 0);
+    CHECK(rlSpeakerDueReports(7300, reports) == 1 && memcmp(reports[0], pad5, sizeof(pad5)) == 0);
     rlSpeakerSetOwner(5, 0);
-    CHECK(rlSpeakerDueReports(4300, reports) == 0);
+    CHECK(rlSpeakerDueReports(10300, reports) == 0);
     // Nothing goes to a host without the message.
     rlSpeakerSetOwner(2, 80);
     RlSpeakerOffered = false;
-    CHECK(rlSpeakerDueReports(5300, reports) == 0);
+    CHECK(rlSpeakerDueReports(13300, reports) == 0);
     return 0;
 }
 
