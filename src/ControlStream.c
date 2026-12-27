@@ -2,6 +2,7 @@
 #include "CaptureClock.h"
 #include "ControllerHaptics.h"
 #include "ControllerSpeakerPcm.h"
+#include "ControllerSpeakerRl.h"
 #include "ControllerDualSense.h"
 #include "ControllerMic.h"
 
@@ -407,9 +408,123 @@ static void acceptCaptureClockReply(char* payload, size_t length, uint64_t recei
     PltUnlockMutex(&captureClockMutex);
 }
 
+// Controller speakers of Rubylight-protocol hosts. The owner is the client's renderer, or 0
+// for a pad that does not play its speaker. The input functions set it.
+static atomic_ullong rlSpeakerOwners[MAX_GAMEPADS];
+static atomic_uint rlSpeakerPads; // The pads with an owner
+static atomic_bool rlSpeakerChanged;
+
+// Blocks that arrive out of order are far closer than this (160 ms). An older sequence means
+// that the host counts from 0 again.
+#define RL_SPEAKER_RESTART_BLOCKS 64
+
+// Only used by the control receive thread while the connection is up
+static struct {
+    uint64_t owner;
+    uint64_t block; // The newest sequence, without its wraps
+    uint32_t generation; // Kept across connections, like the client's renderers
+} rlSpeakerStreams[MAX_GAMEPADS];
+
+// Only used by the loss stats thread while the connection is up
+static uint64_t rlSpeakerLastReportMs;
+
+static void rlSpeakerReset(void) {
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        atomic_store(&rlSpeakerOwners[i], 0);
+        rlSpeakerStreams[i].owner = 0;
+    }
+    atomic_store(&rlSpeakerPads, 0);
+    atomic_store(&rlSpeakerChanged, false);
+}
+
+uint64_t rlSpeakerOwner(uint8_t controllerNumber) {
+    return atomic_load(&rlSpeakerOwners[controllerNumber]);
+}
+
+void rlSpeakerSetOwner(uint8_t controllerNumber, uint64_t owner) {
+    atomic_store(&rlSpeakerOwners[controllerNumber], owner);
+    if (owner != 0) {
+        atomic_fetch_or(&rlSpeakerPads, 1u << controllerNumber);
+        atomic_store(&rlSpeakerChanged, true);
+    }
+    else {
+        atomic_fetch_and(&rlSpeakerPads, ~(1u << controllerNumber));
+    }
+}
+
+void rlSpeakerSetActivePads(uint16_t activeGamepadMask) {
+    unsigned int gone = atomic_load_explicit(&rlSpeakerPads, memory_order_relaxed) & ~(unsigned int)activeGamepadMask;
+    for (uint8_t i = 0; gone != 0; i++, gone >>= 1) {
+        if (gone & 1) {
+            rlSpeakerSetOwner(i, 0);
+        }
+    }
+}
+
+// Writes the reports to send now, one per pad, and returns their number.
+static int rlSpeakerDueReports(uint64_t nowMs, uint8_t reports[MAX_GAMEPADS][ML_RL_AUDIO_STATUS_SIZE]) {
+    int count = 0;
+    if (!RlSpeakerOffered || atomic_load(&rlSpeakerPads) == 0) {
+        return 0;
+    }
+    if (!atomic_exchange(&rlSpeakerChanged, false) &&
+            nowMs - rlSpeakerLastReportMs < ML_RL_AUDIO_STATUS_INTERVAL_MS) {
+        return 0;
+    }
+    rlSpeakerLastReportMs = nowMs;
+    for (uint8_t i = 0; i < MAX_GAMEPADS; i++) {
+        if (rlSpeakerOwner(i) != 0) {
+            MlRlAudioStatusBuild(reports[count++], i, ML_RL_AUDIO_STATUS_PLAYS);
+        }
+    }
+    return count;
+}
+
+// Gives a speaker block to the client in the form of ML_SPEAKER_PCM_PACKET_TYPE, whose
+// generation and sample position this protocol does not have.
+static void rlSpeakerReceive(const uint8_t* payload, size_t size) {
+    if (!RlSpeakerOffered || !ControllerSpeakerPcmCallback || !MlHapticsValidate(payload, size)) {
+        return;
+    }
+
+    const uint16_t slot = MlHapticsRead16(payload + 2);
+    const uint32_t sequence = MlHapticsRead32(payload + 4);
+    const uint16_t frames = MlHapticsRead16(payload + 8);
+    const uint64_t owner = rlSpeakerOwner((uint8_t)slot);
+    if (owner == 0) {
+        return;
+    }
+
+    uint64_t block;
+    const int32_t advance = (int32_t)(sequence - (uint32_t)rlSpeakerStreams[slot].block);
+    if (rlSpeakerStreams[slot].owner != owner || advance < -RL_SPEAKER_RESTART_BLOCKS) {
+        rlSpeakerStreams[slot].owner = owner;
+        if (++rlSpeakerStreams[slot].generation == 0) {
+            // Zero is not a valid generation
+            rlSpeakerStreams[slot].generation = 1;
+        }
+        block = rlSpeakerStreams[slot].block = sequence;
+    }
+    else if (advance < 0 && (uint64_t)-(int64_t)advance > rlSpeakerStreams[slot].block) {
+        // From before the first block of this generation
+        return;
+    }
+    else {
+        block = rlSpeakerStreams[slot].block + (int64_t)advance;
+        if (advance > 0) {
+            rlSpeakerStreams[slot].block = block;
+        }
+    }
+
+    // All blocks of a host have the same length
+    ControllerSpeakerPcmCallback(slot, owner, rlSpeakerStreams[slot].generation, sequence,
+                                 block * frames, 0, payload + ML_HAPTICS_HEADER_SIZE, frames);
+}
+
 // Initializes the control stream
 int initializeControlStream(void) {
     stopping = false;
+    rlSpeakerReset();
     PltCreateEvent(&idrFrameRequiredEvent);
     LbqInitializeLinkedBlockingQueue(&referenceFrameControlQueue, 20);
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
@@ -1743,6 +1858,11 @@ static void controlReceiveThreadFunc(void* context) {
                         MlHapticsRead16(payload + 8));
                 }
             }
+            else if (ctlHdr->type == ML_RL_SPEAKER_PACKET_TYPE) {
+                if (packetLength >= (int)sizeof(*ctlHdr)) {
+                    rlSpeakerReceive((const uint8_t*)(ctlHdr + 1), packetLength - sizeof(*ctlHdr));
+                }
+            }
             else if (ctlHdr->type == ML_SPEAKER_PCM_PACKET_TYPE) {
                 const uint8_t* payload = (const uint8_t*)(ctlHdr + 1);
                 if (packetLength >= (int)sizeof(*ctlHdr) &&
@@ -1899,6 +2019,17 @@ static void lossStatsThreadFunc(void* context) {
                     }
 
                     free(queuedFrameStatus);
+                }
+
+                uint8_t speakerReports[MAX_GAMEPADS][ML_RL_AUDIO_STATUS_SIZE];
+                const int speakerReportCount = rlSpeakerDueReports(PltGetMillis(), speakerReports);
+                for (int i = 0; i < speakerReportCount; i++) {
+                    if (!sendMessageEnet(ML_RL_AUDIO_STATUS_PACKET_TYPE, ML_RL_AUDIO_STATUS_SIZE, speakerReports[i],
+                                         CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_RELIABLE, true)) {
+                        Limelog("Loss Stats: Sending controller speaker report failed: %d\n", (int)LastSocketError());
+                        ListenerCallbacks.connectionTerminated(LastSocketFail());
+                        return;
+                    }
                 }
             }
 

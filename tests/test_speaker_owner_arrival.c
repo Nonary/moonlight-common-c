@@ -248,6 +248,24 @@ int main(void) {
         CHECK(magic(0) != ML_SPEAKER_BIND_MAGIC);
         endCase();
     }
+    // A Rubylight-protocol host gets its own speaker messages on the control stream, and
+    // neither the binding nor the type-scoped capability.
+    CHECK(startCase() == 0);
+    RlSpeakerOffered = true;
+    CHECK(LiSendControllerSpeakerArrivalEvent(3, 8, LI_CTYPE_PS, 0,
+        LI_CCAP_PS_SPEAKER_PCM | 0x8000, 4242) == 0);
+    CHECK(sendQueued() == 0 && sentCount == 2 && magic(0) == SS_CONTROLLER_ARRIVAL_MAGIC);
+    CHECK(MlSpeakerRead16(sent[0].bytes + 10) == 0x8000);
+    CHECK(rlSpeakerOwner(3) == 4242);
+    endCase();
+    // An unplugged pad, or one announced without a speaker, stops playing.
+    CHECK(startCase() == 0);
+    CHECK(LiSendMultiControllerEvent(0, 1, 0, 0, 0, 0, 0, 0, 0) == 0 && rlSpeakerOwner(3) == 0);
+    CHECK(LiSendControllerSpeakerArrivalEvent(3, 8, LI_CTYPE_PS, 0, LI_CCAP_PS_SPEAKER_PCM, 4243) == 0);
+    CHECK(rlSpeakerOwner(3) == 4243);
+    CHECK(LiSendControllerArrivalEvent(3, 8, LI_CTYPE_PS, 0, 0) == 0 && rlSpeakerOwner(3) == 0);
+    RlSpeakerOffered = false;
+    endCase();
     CHECK(startCase() == 0);
     PLT_THREAD producers[4]; producer_context contexts[4];
     for (int i = 0; i < 4; ++i) {
